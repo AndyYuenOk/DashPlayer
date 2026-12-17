@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');
 const custom = path.resolve(__dirname, '..');
-const upstream = path.resolve(custom, '../DashPlayer');
+const upstream = path.join(custom, 'Upstream');
 const work = path.join(custom, '.work');
 const config = require('../config.json');
 

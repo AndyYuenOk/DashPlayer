@@ -38,7 +38,12 @@ module.exports = function dictionaryAdapters(c, edit) {
         if (c.autoPronunciation) before(play.parent.parent, 'useEffect(() => { if (pop && hovered) void playYoudaoUsAudio(word); }, [pop, hovered, word]);\n');
     });
     if (c.dualPhonetic) {
-        edit(dir + 'openai-word-pop.tsx', ({ts, one, replace, imports}) => {
+        edit(dir + 'openai-word-pop.tsx', ({ts, one, after, replace, imports}) => {
+            // 双音标已有独立发音按钮，只隐藏词头的重复图标。
+            const title = one('词头朗读', n => ts.isJsxElement(n)
+                && n.openingElement.tagName.getText() === 'Playable'
+                && n.children.some(child => ts.isJsxExpression(child) && child.expression?.getText() === 'data.word'));
+            after(title.openingElement.tagName, ' showIcon={false}');
             imports.push("import DualPhoneticBar from '@/custom/dictionary/DualPhoneticBar';");
             const row = one('音标行', n => ts.isJsxExpression(n) && n.expression?.left?.getText() === 'phonetic');
             replace(row, '<DualPhoneticBar word={data.word} phonetic={phonetic} />');

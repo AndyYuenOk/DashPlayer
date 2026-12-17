@@ -2,8 +2,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');
 const {prepare,work,upstream} = require('./prepare.cjs');
+require('./init-upstream.cjs').ensureUpstream();
 const name = 'DashPlayer-win32-x64';
-const target = path.join(upstream,'out',name);
+const target = path.join(path.resolve(__dirname, '..'),'out',name);
 const update = process.argv.includes('--update');
 
 /** 检查原仓库没有待提交内容，避免混入本地改动。 */

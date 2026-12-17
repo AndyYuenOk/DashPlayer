@@ -1,5 +1,7 @@
 .backup/
 .work/
 .runtime/
+/Upstream/
+/out/
 *.log
 node_modules/
