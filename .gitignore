@@ -1,0 +1,5 @@
+.backup/
+.work/
+.runtime/
+*.log
+node_modules/

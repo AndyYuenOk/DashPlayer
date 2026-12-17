@@ -1,0 +1,12 @@
+{
+  "systemTheme": true,
+  "nativeTitleBar": true,
+  "chatgptPanel": true,
+  "subtitleSend": true,
+  "smartSentence": true,
+  "youdaoDictionary": true,
+  "dualPhonetic": true,
+  "autoPronunciation": true,
+  "clickVideoToPlay": true,
+  "pauseOnMenuReturn": true
+}
