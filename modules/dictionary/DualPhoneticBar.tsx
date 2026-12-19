@@ -27,65 +27,38 @@ function parseDualPhonetics(raw: string | undefined): { uk?: string; us?: string
     return formatted ? { fallback: formatted } : {};
 }
 
-/**
- * 单词弹窗音标栏：同时展示英音与美音音标及对应喇叭按钮，点击分别播放有道英音/美音。
- */
+const BUTTON_CLASS = 'inline-flex min-w-0 max-w-full items-center gap-1 hover:text-foreground transition-colors cursor-pointer';
+
+/** 双音标共用按钮，未标注口音的音标默认播放美音。 */
 const DualPhoneticBar: React.FC<DualPhoneticBarProps> = ({ word, phonetic }) => {
     const { uk, us, fallback } = parseDualPhonetics(phonetic);
+    if (!uk && !us && !fallback) return null;
 
-    if (!uk && !us && !fallback) {
-        return null;
-    }
-
-    if (fallback && !uk && !us) {
+    function button(accent: 'uk' | 'us', value: string, label?: string) {
+        const pronounce = () => { void playYoudaoAudio(word, accent); };
         return (
             <button
                 type="button"
-                onClick={(e) => {
-                    e.stopPropagation();
-                    void playYoudaoAudio(word, 'us');
+                onMouseEnter={pronounce}
+                onClick={(event) => {
+                    event.stopPropagation();
+                    pronounce();
                 }}
-                className="mt-1 inline-flex items-center gap-1 text-sm font-mono text-muted-foreground/85 hover:text-foreground transition-colors cursor-pointer"
-                title="播放有道美音"
+                className={BUTTON_CLASS}
+                title={label ? `播放${label}音` : '播放有道美音'}
             >
-                <span>{fallback}</span>
+                {label && <span className="font-sans text-xs">{label}</span>}
+                <span className="min-w-0 break-words">{label ? `/${value}/` : value}</span>
                 <Volume2 className="w-3.5 h-3.5 shrink-0" />
             </button>
         );
     }
 
     return (
-        <div className="mt-1 flex flex-wrap items-center gap-3 text-[13px] font-mono text-muted-foreground/85 select-none">
-            {uk && (
-                <button
-                    type="button"
-                    onClick={(e) => {
-                        e.stopPropagation();
-                        void playYoudaoAudio(word, 'uk');
-                    }}
-                    className="inline-flex items-center gap-1 hover:text-foreground transition-colors cursor-pointer"
-                    title="播放英音"
-                >
-                    <span className="font-sans text-xs">英</span>
-                    <span>{`/${uk}/`}</span>
-                    <Volume2 className="w-3.5 h-3.5 shrink-0" />
-                </button>
-            )}
-            {us && (
-                <button
-                    type="button"
-                    onClick={(e) => {
-                        e.stopPropagation();
-                        void playYoudaoAudio(word, 'us');
-                    }}
-                    className="inline-flex items-center gap-1 hover:text-foreground transition-colors cursor-pointer"
-                    title="播放美音"
-                >
-                    <span className="font-sans text-xs">美</span>
-                    <span>{`/${us}/`}</span>
-                    <Volume2 className="w-3.5 h-3.5 shrink-0" />
-                </button>
-            )}
+        <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 px-5 pb-2 text-[13px] font-mono text-muted-foreground/85 select-none">
+            {fallback && button('us', fallback)}
+            {uk && button('uk', uk, '英')}
+            {us && button('us', us, '美')}
         </div>
     );
 };

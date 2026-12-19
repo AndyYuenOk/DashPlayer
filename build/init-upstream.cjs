@@ -4,7 +4,7 @@ const {execFileSync} = require('node:child_process');
 
 const root = path.resolve(__dirname, '..');
 const upstream = path.join(root, 'Upstream');
-const {upstream: {repository,branch}} = require('../config.json');
+const {upstream: {repository,branch,tag}} = require('../config.json');
 
 function git(args, cwd) {
     execFileSync('git', args, {cwd,stdio:'inherit'});
@@ -17,6 +17,7 @@ function ensureUpstream() {
         }
         fs.mkdirSync(root,{recursive:true});
         git(['clone','--branch',branch,'--single-branch',repository,upstream],root);
+        if (tag) git(['switch','--detach','refs/tags/' + tag], upstream);
         return;
     }
     const remote = execFileSync('git',['remote','get-url','origin'],{cwd:upstream,encoding:'utf8'}).trim();
@@ -26,4 +27,22 @@ function ensureUpstream() {
 }
 
 if (require.main === module) ensureUpstream();
-module.exports = {ensureUpstream,upstream};
+function syncUpstream(update) {
+    if (!tag) {
+        if (update) {
+            git(['switch', branch], upstream);
+            git(['pull', '--ff-only'], upstream);
+        }
+        return;
+    }
+    const ref = 'refs/tags/' + tag;
+    if (update) {
+        git(['fetch', 'origin', ref + ':' + ref], upstream);
+        git(['switch', '--detach', ref], upstream);
+    }
+    const resolve = ref => execFileSync('git', ['rev-parse', '--verify', ref + '^{commit}'],
+        {cwd: upstream, encoding: 'utf8'}).trim();
+    if (resolve('HEAD') !== resolve(ref)) throw Error('上游版本与 ' + tag + ' 不符，请运行 build.cmd --update');
+}
+
+module.exports = {ensureUpstream,syncUpstream,upstream};

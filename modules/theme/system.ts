@@ -1,18 +1,32 @@
 import useSetting from '@/fronted/features/settings/settingsStore';
 import toast from 'react-hot-toast';
 
-/** 设置快照加载后同步系统配色，返回取消监听的函数。 */
+/** 设置初始化后跟随系统，连续切换时等上一次保存完成再同步最终配色。 */
 export function followSystemTheme() {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
-    /** 系统配色改变时同步运行时设置，保留两次变化之间的手动选择。 */
-    function sync() {
+    const currentTheme = () => media.matches ? 'dark' : 'light';
+    let stopped = false;
+    let saving = false;
+
+    async function sync() {
+        if (stopped || saving) return;
         const settings = useSetting.getState();
-        const theme = media.matches ? 'dark' : 'light';
-        if (settings.values.get('appearance.theme') !== theme) {
-            void settings.setSetting('appearance.theme', theme).catch(error => toast.error(String(error)));
+        const theme = currentTheme();
+        if (settings.values.get('appearance.theme') === theme) return;
+        saving = true;
+        try {
+            await settings.setSetting('appearance.theme', theme);
+        } catch (error) {
+            if (!stopped) toast.error(String(error));
+        } finally {
+            saving = false;
+            if (!stopped && currentTheme() !== theme) void sync();
         }
     }
     media.addEventListener('change', sync);
-    sync();
-    return () => media.removeEventListener('change', sync);
+    void sync();
+    return () => {
+        stopped = true;
+        media.removeEventListener('change', sync);
+    };
 }

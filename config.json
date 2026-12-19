@@ -1,7 +1,8 @@
 {
   "upstream": {
     "repository": "https://github.com/solidSpoon/DashPlayer.git",
-    "branch": "main"
+    "branch": "main",
+    "tag": "v7.2.2"
   },
   "systemTheme": true,
   "nativeTitleBar": true,

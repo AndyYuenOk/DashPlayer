@@ -1,11 +1,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');
-const {prepare,work,upstream} = require('./prepare.cjs');
-require('./init-upstream.cjs').ensureUpstream();
-const name = 'DashPlayer-win32-x64';
-const target = path.join(path.resolve(__dirname, '..'),'out',name);
-const update = process.argv.includes('--update');
+const {ensureUpstream,syncUpstream,upstream} = require('./init-upstream.cjs');
+const {work,packagedDir} = require('./prepare.cjs');
+const target = path.join(__dirname,'../out',path.basename(packagedDir));
 
 /** 检查原仓库没有待提交内容，避免混入本地改动。 */
 function clean() {
@@ -21,13 +19,13 @@ function checkPlayer() {
 }
 
 /** 只在新目录就绪后替换，重命名失败时恢复原位置。 */
-function publish(dir) {
+function publish() {
     checkPlayer();
     fs.mkdirSync(path.dirname(target),{recursive:true});
     const previous = path.join(work,'previous');
     if (fs.existsSync(target)) fs.renameSync(target,previous);
     try {
-        fs.renameSync(dir,target);
+        fs.renameSync(packagedDir,target);
     } catch(error) {
         if (fs.existsSync(previous)) fs.renameSync(previous,target);
         throw error;
@@ -50,45 +48,25 @@ function runtime() {
     return {node,corepack};
 }
 
-/** 快进更新并准备官方资源，仅生成当前平台的免安装目录。 */
-async function build() {
-    if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('仅支持 Windows x64');
-    clean();
-    checkPlayer();
-    const opts = {cwd:upstream,stdio:'inherit'};
-    if (update && !process.argv.includes('--prepared')) {
-        execFileSync('git',['pull','--ff-only'],opts);
-        clean();
-    }
-    const {node,corepack} = runtime();
-    process.env.PATH = path.dirname(node) + path.delimiter + process.env.PATH;
-    if (process.execPath.toLowerCase() !== node.toLowerCase()) {
-        execFileSync(node,[__filename,...process.argv.slice(2),'--prepared'],{stdio:'inherit'});
-        return;
-    }
-    if (update) {
-        for (const cmd of ['install --frozen-lockfile','run build:mobile','run download']) {
-            execFileSync(node,[corepack,'yarn',...cmd.split(' ')],opts);
-        }
-        clean();
-    }
-    const files = prepare();
-    process.chdir(work);
-    const projectRequire = require('node:module').createRequire(path.join(work,'package.json'));
-    const {api} = projectRequire('@electron-forge/core');
-    const [result] = await api.package({dir:work,platform:'win32',arch:'x64',outDir:path.join(work,'out')});
-    for (const file of files) {
-        if (!fs.existsSync(path.join(work,'.overrides',file+'.used'))) throw Error('构建未加载 '+file);
-    }
-    const dir = path.join(work,'out',name);
-    if (result.packagedPath !== dir) throw Error('产物路径异常');
-    for (const file of ['dashplayer.exe','resources/app.asar','resources/lib/ffmpeg.exe','resources/lib/ffprobe.exe','resources/resources/dictionary.sqlite','resources/resources/mobile/index.html']) {
-        if (!fs.statSync(path.join(dir,file)).size) throw Error('文件为空 '+file);
+if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('仅支持 Windows x64');
+ensureUpstream();
+clean();
+checkPlayer();
+
+const update = process.argv.includes('--update');
+const opts = {cwd:upstream,stdio:'inherit'};
+syncUpstream(update);
+clean();
+
+// 更新后再读取 .nvmrc，直接用指定 Node 准备资源和打包。
+const {node,corepack} = runtime();
+process.env.PATH = path.dirname(node) + path.delimiter + process.env.PATH;
+if (update) {
+    for (const cmd of ['install --frozen-lockfile','run build:mobile','run download']) {
+        execFileSync(node,[corepack,'yarn',...cmd.split(' ')],opts);
     }
     clean();
-    publish(dir);
 }
-build().catch(error => {
-    console.error(error);
-    process.exitCode = 1;
-});
+execFileSync(node,[require.resolve('./prepare.cjs')],{stdio:'inherit'});
+clean();
+publish();

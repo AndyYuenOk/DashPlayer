@@ -6,16 +6,20 @@ import type { Plugin } from 'vite';
 export function customPlugin(): Plugin {
     const root = process.cwd();
     const dir = path.join(root, '.overrides');
+    // 适配结果在编译前已固定，避免为每个非定制模块访问一次磁盘。
+    const overrides = new Set(fs.readdirSync(dir, { recursive: true, encoding: 'utf8' })
+        .filter(file => /\.tsx?$/.test(file))
+        .map(file => path.normalize(file)));
     return {
         name: 'dashplayer-custom',
         enforce: 'pre',
         transform(_, id) {
             const file = path.relative(root, id);
-            if (!file.startsWith('src' + path.sep)) return;
+            if (!overrides.has(file)) return;
             const override = path.join(dir, file);
-            if (!fs.existsSync(override)) return;
+            const code = fs.readFileSync(override, 'utf8');
             fs.writeFileSync(override + '.used', '');
-            return {code: fs.readFileSync(override, 'utf8'), map: null};
+            return {code, map: null};
         },
     };
 }

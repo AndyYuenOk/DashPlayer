@@ -1,9 +1,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');
+const {upstream} = require('./init-upstream.cjs');
 const custom = path.resolve(__dirname, '..');
-const upstream = path.join(custom, 'Upstream');
 const work = path.join(custom, '.work');
+const outDir = path.join(work, 'out');
+const packagedDir = path.join(outDir, 'DashPlayer-win32-x64');
 const config = require('../config.json');
 
 /** 在隔离目录导出干净的索引快照，复用同版本依赖与本地资源。 */
@@ -44,4 +46,28 @@ function prepare() {
     }
     return [...changes.keys()];
 }
-module.exports = {prepare,work,upstream};
+
+/** 在指定版本的 Node 中打包，校验通过后由启动进程发布。 */
+async function packageApp() {
+    const files = prepare();
+    process.chdir(work);
+    const projectRequire = require('node:module').createRequire(path.join(work, 'package.json'));
+    const {api} = projectRequire('@electron-forge/core');
+    const [result] = await api.package({dir:work, platform:'win32', arch:'x64', outDir});
+    for (const file of files) {
+        if (!fs.existsSync(path.join(work, '.overrides', file + '.used'))) throw Error('构建未加载 ' + file);
+    }
+    if (result.packagedPath !== packagedDir) throw Error('产物路径异常');
+    for (const file of [
+        'dashplayer.exe', 'resources/app.asar', 'resources/lib/ffmpeg.exe', 'resources/lib/ffprobe.exe',
+        'resources/resources/dictionary.v2.jsonl', 'resources/resources/mobile/index.html',
+    ]) {
+        if (!fs.statSync(path.join(packagedDir, file)).size) throw Error('文件为空 ' + file);
+    }
+}
+
+if (require.main === module) packageApp().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+});
+module.exports = {prepare,work,upstream,packagedDir};

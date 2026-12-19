@@ -1,8 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import useLayout from '@/fronted/hooks/useLayout';
 import { ArrowLeft, ArrowRight, Home, RotateCw } from 'lucide-react';
 import { cn } from '@/fronted/lib/utils';
-import { DEFAULT_SIDE_WEB_URL, registerSideWebview } from './sideWebBridge';
+import { DEFAULT_SIDE_WEB_URL, parseWebUrl, registerSideWebview } from './sideWebBridge';
 import type { ElectronWebviewElement } from './webview';
 
 /** 持久化侧边网页上次访问 URL 的 localStorage 键名。 */
@@ -14,9 +13,7 @@ const SIDE_WEB_URL_STORAGE_KEY = 'custom-side-web-url';
 function getInitialUrl(): string {
     try {
         const saved = localStorage.getItem(SIDE_WEB_URL_STORAGE_KEY);
-        if (saved && /^https?:\/\//i.test(saved)) {
-            return saved;
-        }
+        if (saved) return parseWebUrl(saved)?.href ?? DEFAULT_SIDE_WEB_URL;
     } catch {
         // 忽略存储读取异常，使用默认地址
     }
@@ -25,10 +22,9 @@ function getInitialUrl(): string {
 
 /**
  * 渲染右侧网页面板，接收可选的容器样式，保留登录状态并支持发送字幕。
- * 收起控制面板后三栏铺满播放页，此时按钮跟随字幕栏。展开面板时恢复原位。
  */
 const SideWebPane: React.FC<{ className?: string }> = ({ className }) => {
-    const showSideBar = useLayout((state) => state.showSideBar);
+    const addressRef = useRef<HTMLInputElement>(null);
     const webviewRef = useRef<ElectronWebviewElement | null>(null);
     const [initialUrl] = useState<string>(getInitialUrl);
     const [urlInput, setUrlInput] = useState<string>(initialUrl);
@@ -42,8 +38,9 @@ const SideWebPane: React.FC<{ className?: string }> = ({ className }) => {
 
         const syncUrl = () => {
             try {
-                const current = el.getURL?.();
+                const current = parseWebUrl(el.getURL())?.href;
                 if (current) {
+                    addressRef.current?.setCustomValidity('');
                     setUrlInput(current);
                     localStorage.setItem(SIDE_WEB_URL_STORAGE_KEY, current);
                 }
@@ -54,7 +51,7 @@ const SideWebPane: React.FC<{ className?: string }> = ({ className }) => {
 
         const applyDefaultZoom = () => {
             try {
-                el.setZoomFactor?.(0.85);
+                el.setZoomFactor(0.9);
             } catch {
                 // webview 未就绪时忽略
             }
@@ -71,72 +68,65 @@ const SideWebPane: React.FC<{ className?: string }> = ({ className }) => {
         };
     }, []);
 
-    const navigateTo = (target: string) => {
-        const trimmed = target.trim();
-        if (!trimmed || !webviewRef.current) {
+    const navigateTo = async (target: string) => {
+        const el = webviewRef.current;
+        const address = addressRef.current;
+        if (!el || !address) return;
+        const url = parseWebUrl(target);
+        if (!url) {
+            address.setCustomValidity('请输入有效的 HTTP 或 HTTPS 网址');
+            address.reportValidity();
             return;
         }
-        const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-        setUrlInput(normalized);
-        void webviewRef.current.loadURL(normalized);
+        address.setCustomValidity('');
+        setUrlInput(url.href);
+        try {
+            await el.loadURL(url.href);
+        } catch (error) {
+            if (webviewRef.current !== el || address.value !== url.href || String(error).includes('ERR_ABORTED')) return;
+            address.setCustomValidity('网页加载失败，请检查网址或网络');
+            address.reportValidity();
+            address.setCustomValidity('');
+        }
     };
+
+    const navigation = [
+        { title: '后退', Icon: ArrowLeft, onClick: () => webviewRef.current?.canGoBack() && webviewRef.current.goBack() },
+        { title: '前进', Icon: ArrowRight, onClick: () => webviewRef.current?.canGoForward() && webviewRef.current.goForward() },
+        { title: '刷新', Icon: RotateCw, onClick: () => webviewRef.current?.reload() },
+        { title: '回到 ChatGPT', Icon: Home, onClick: () => void navigateTo(DEFAULT_SIDE_WEB_URL) },
+    ];
 
     return (
         <div className={cn('side-web-pane flex flex-col w-full h-full bg-background', className)}>
-            {/* 以网页左边缘为锚点，让整组按钮随分隔条移动，留在字幕栏右下角。 */}
-            {!showSideBar && (
-                <style>{`
-                    .side-web-pane { anchor-name: --side-web; }
-                    .fixed:has(.lucide-layout-grid) {
-                        right: calc(anchor(--side-web left) + 2rem);
-                        bottom: calc(anchor(--side-web bottom) + 2rem);
-                    }
-                `}</style>
-            )}
             <div className="flex items-center gap-1 px-2 h-9 shrink-0 border-b border-border/60 bg-stone-200/70 dark:bg-neutral-900/90">
-                <button
-                    type="button"
-                    title="后退"
-                    onClick={() => webviewRef.current?.canGoBack() && webviewRef.current.goBack()}
-                    className="relative z-[60] no-drag p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 text-muted-foreground hover:text-foreground transition-colors"
-                >
-                    <ArrowLeft className="w-3.5 h-3.5" />
-                </button>
-                <button
-                    type="button"
-                    title="前进"
-                    onClick={() => webviewRef.current?.canGoForward() && webviewRef.current.goForward()}
-                    className="relative z-[60] no-drag p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 text-muted-foreground hover:text-foreground transition-colors"
-                >
-                    <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-                <button
-                    type="button"
-                    title="刷新"
-                    onClick={() => webviewRef.current?.reload()}
-                    className="relative z-[60] no-drag p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 text-muted-foreground hover:text-foreground transition-colors"
-                >
-                    <RotateCw className="w-3.5 h-3.5" />
-                </button>
-                <button
-                    type="button"
-                    title="回到 ChatGPT"
-                    onClick={() => navigateTo(DEFAULT_SIDE_WEB_URL)}
-                    className="relative z-[60] no-drag p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 text-muted-foreground hover:text-foreground transition-colors"
-                >
-                    <Home className="w-3.5 h-3.5" />
-                </button>
+                {navigation.map(({ title, Icon, onClick }) => (
+                    <button
+                        key={title}
+                        type="button"
+                        title={title}
+                        onClick={onClick}
+                        className="relative z-[60] no-drag p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 text-muted-foreground hover:text-foreground transition-colors"
+                    >
+                        <Icon className="w-3.5 h-3.5" />
+                    </button>
+                ))}
                 <form
                     className="relative z-[60] no-drag flex-1 min-w-0 ml-1"
                     onSubmit={(e) => {
                         e.preventDefault();
-                        navigateTo(urlInput);
+                        void navigateTo(urlInput);
                     }}
                 >
                     <input
+                        ref={addressRef}
+                        aria-label="网址"
                         type="text"
                         value={urlInput}
-                        onChange={(e) => setUrlInput(e.target.value)}
+                        onChange={(e) => {
+                            e.currentTarget.setCustomValidity('');
+                            setUrlInput(e.currentTarget.value);
+                        }}
                         onKeyDown={(e) => e.stopPropagation()}
                         className="w-full h-6 px-2 text-xs rounded bg-background/80 border border-border/60 text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                         placeholder={DEFAULT_SIDE_WEB_URL}

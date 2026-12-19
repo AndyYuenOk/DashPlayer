@@ -1,8 +1,4 @@
-import type {
-    OpenAIDictionaryDefinition,
-    OpenAIDictionaryExample,
-    OpenAIDictionaryResult,
-} from '@/common/types/DictionaryResult';
+import type { OpenAIDictionaryDefinition, OpenAIDictionaryResult } from '@/common/types/DictionaryResult';
 
 /** 有道词典嵌套释义条目结构（`jsonapi` 返回）。 */
 interface YoudaoNestedTr {
@@ -16,12 +12,6 @@ interface YoudaoTrItem {
     pos?: string;
     tran?: string;
     tr?: YoudaoNestedTr[];
-}
-
-/** 有道词典双语例句条目结构。 */
-interface YoudaoSentencePair {
-    sentence?: string;
-    'sentence-translation'?: string;
 }
 
 /** 有道词典词条结构。 */
@@ -43,22 +33,31 @@ interface YoudaoJsonApiResponse {
         exam_type?: string[];
         word?: YoudaoEcWordEntry | YoudaoEcWordEntry[];
     };
-    blng_sents_part?: {
-        'sentence-pair'?: YoudaoSentencePair[];
-    };
     web_trans?: {
         'web-translation'?: YoudaoWebTranslation[];
     };
 }
 
 let currentAudio: HTMLAudioElement | null = null;
+const CACHE_LIMIT = 256;
 const dictCache = new Map<string, OpenAIDictionaryResult>();
+const pending = new Map<string, { promise: Promise<OpenAIDictionaryResult | null>; refresh: boolean }>();
+
+function releaseAudio(audio: HTMLAudioElement) {
+    if (currentAudio !== audio) return;
+    currentAudio = null;
+    audio.onended = audio.onerror = null;
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
+}
 
 /**
  * 清理单词首尾标点，保留连字符与撇号以便有道词典准确匹配。
  */
 function normalizeQueryWord(rawWord: string): string {
-    return rawWord.trim().replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '') || rawWord.trim();
+    const word = rawWord.trim();
+    return word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '') || word;
 }
 
 /**
@@ -76,33 +75,17 @@ function splitPosAndMeaning(rawText: string): { partOfSpeech: string; meaning: s
 /**
  * 从 `ec.word` 中提取所有可用释义，同时兼容扁平 `pos/tran` 与嵌套 `tr[].l.i` 结构。
  */
-function extractEcDefinitions(
-    trs: YoudaoTrItem[] | undefined,
-    examples: OpenAIDictionaryExample[]
-): OpenAIDictionaryDefinition[] {
+function extractEcDefinitions(trs: YoudaoTrItem[] = []): OpenAIDictionaryDefinition[] {
     const definitions: OpenAIDictionaryDefinition[] = [];
-    for (const item of trs ?? []) {
+    for (const item of trs) {
         if (item.tran) {
-            definitions.push({
-                partOfSpeech: item.pos ?? '',
-                meaning: item.tran,
-                examples: definitions.length === 0 ? examples : [],
-            });
+            definitions.push({ partOfSpeech: item.pos ?? '', meaning: item.tran, examples: [] });
             continue;
         }
         for (const nested of item.tr ?? []) {
             const rawLines = nested.l?.i;
-            const lines = Array.isArray(rawLines) ? rawLines : rawLines ? [rawLines] : [];
-            for (const line of lines) {
-                if (!line || !line.trim()) {
-                    continue;
-                }
-                const parsed = splitPosAndMeaning(line);
-                definitions.push({
-                    partOfSpeech: parsed.partOfSpeech,
-                    meaning: parsed.meaning,
-                    examples: definitions.length === 0 ? examples : [],
-                });
+            for (const line of Array.isArray(rawLines) ? rawLines : [rawLines]) {
+                if (line?.trim()) definitions.push({ ...splitPosAndMeaning(line), examples: [] });
             }
         }
     }
@@ -125,15 +108,8 @@ export async function playYoudaoAudio(rawText: string, accent: 'uk' | 'us' = 'us
 
     const isSentence = /\s/.test(trimmed);
     const query = isSentence ? trimmed : normalizeQueryWord(trimmed);
-    if (!query) {
-        return;
-    }
 
-    if (currentAudio) {
-        currentAudio.pause();
-        currentAudio.currentTime = 0;
-        currentAudio = null;
-    }
+    if (currentAudio) releaseAudio(currentAudio);
 
     const type = accent === 'uk' ? 1 : 2;
     const url = isSentence
@@ -141,20 +117,12 @@ export async function playYoudaoAudio(rawText: string, accent: 'uk' | 'us' = 'us
         : `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(query)}&type=${type}`;
     const audio = new Audio(url);
     currentAudio = audio;
+    audio.onended = audio.onerror = () => releaseAudio(audio);
     try {
         await audio.play();
     } catch {
-        // 自动播放策略或快速切换中断时静默忽略
+        releaseAudio(audio);
     }
-}
-
-/**
- * 立即播放有道美式发音（`type=2`）。
- *
- * @param rawText 目标英文单词或例句。
- */
-export async function playYoudaoUsAudio(rawText: string): Promise<void> {
-    return playYoudaoAudio(rawText, 'us');
 }
 
 /**
@@ -173,11 +141,37 @@ export async function fetchYoudaoDictionary(
         return null;
     }
 
-    const cacheKey = word.toLowerCase();
-    if (!forceRefresh && dictCache.has(cacheKey)) {
-        return dictCache.get(cacheKey) ?? null;
+    const key = word.toLowerCase();
+    const running = pending.get(key);
+    if (running && (!forceRefresh || running.refresh)) return running.promise;
+
+    const cached = dictCache.get(key);
+    if (!forceRefresh && cached) {
+        dictCache.delete(key);
+        dictCache.set(key, cached);
+        return cached;
     }
 
+    // 刷新可取代普通请求。仅最新请求能更新缓存或移除在途记录。
+    const promise = requestDictionary(word);
+    pending.set(key, { promise, refresh: forceRefresh });
+    try {
+        const result = await promise;
+        if (pending.get(key)?.promise === promise) {
+            dictCache.delete(key);
+            if (result) dictCache.set(key, result);
+            if (dictCache.size > CACHE_LIMIT) {
+                const oldest = dictCache.keys().next().value;
+                if (oldest !== undefined) dictCache.delete(oldest);
+            }
+        }
+        return result;
+    } finally {
+        if (pending.get(key)?.promise === promise) pending.delete(key);
+    }
+}
+
+async function requestDictionary(word: string): Promise<OpenAIDictionaryResult | null> {
     const endpoint = `https://dict.youdao.com/jsonapi?q=${encodeURIComponent(word)}`;
     const response = await fetch(endpoint);
     if (!response.ok) {
@@ -195,15 +189,7 @@ export async function fetchYoudaoDictionary(
     if (us) phoneticParts.push(`美 /${us}/`);
     const phonetic = phoneticParts.join('  ');
 
-    const examples: OpenAIDictionaryExample[] = (data.blng_sents_part?.['sentence-pair'] ?? [])
-        .slice(0, 2)
-        .filter((item) => !!item.sentence)
-        .map((item) => ({
-            sentence: item.sentence ?? '',
-            translation: item['sentence-translation'] ?? '',
-        }));
-
-    let definitions = extractEcDefinitions(ecEntry?.trs, examples);
+    const definitions = extractEcDefinitions(ecEntry?.trs);
 
     // 若简明英汉词典未命中（如极生僻词/专有名词），回退到网络释义
     if (definitions.length === 0) {
@@ -212,17 +198,8 @@ export async function fetchYoudaoDictionary(
             .filter((v): v is string => !!v)
             .slice(0, 4)
             .join('；');
-        if (webMeaning) {
-            definitions = [{
-                partOfSpeech: '网络',
-                meaning: webMeaning,
-                examples,
-            }];
-        }
-    }
-
-    if (definitions.length === 0) {
-        return null;
+        if (!webMeaning) return null;
+        definitions.push({ partOfSpeech: '网络', meaning: webMeaning, examples: [] });
     }
 
     const returnPhrase = ecEntry?.['return-phrase'];
@@ -230,13 +207,10 @@ export async function fetchYoudaoDictionary(
         ? returnPhrase
         : returnPhrase?.l?.i || word;
 
-    const result: OpenAIDictionaryResult = {
+    return {
         word: displayWord || word,
         phonetic,
         definitions,
         tags: data.ec?.exam_type?.slice(0, 4),
     };
-
-    dictCache.set(cacheKey, result);
-    return result;
 }
